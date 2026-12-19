@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Clawd — Liquid Glass</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #eef1f7;
+      user-select: none;
+    }
+
+    canvas#scene {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    #downloadBtn {
+      position: fixed;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      border: none;
+      background: transparent;
+      color: transparent;
+      cursor: pointer;
+      z-index: 2;
+      display: block;
+      text-decoration: none;
+      border-radius: 999px;
+    }
+
+    #downloadBtn:focus-visible {
+      outline: 2px solid rgba(16, 20, 32, 0.72);
+      outline-offset: 6px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <a
+    id="downloadBtn"
+    href="https://raw.githubusercontent.com/tupojnegr75-cel/3app/main/com.clawd.pet_1.9.6.apk"
+    download="com.clawd.pet_1.9.6.apk"
+    type="application/vnd.android.package-archive"
+    aria-label="Download"
+  >Download</a>
+
+  <script>
+    const APK_NAME = "com.clawd.pet_1.9.6.apk";
+    const APK_URL = "https://raw.githubusercontent.com/tupojnegr75-cel/3app/main/com.clawd.pet_1.9.6.apk";
+
+    const canvas = document.getElementById("scene");
+    const gl = canvas.getContext("webgl", { antialias: true, alpha: false });
+    const btn = document.getElementById("downloadBtn");
+
+    btn.href = APK_URL;
+    btn.download = APK_NAME;
+
+    const bgCanvas = document.createElement("canvas");
+    const bgCtx = bgCanvas.getContext("2d");
+
+    function buildBackground(w, h, dpr) {
+      bgCanvas.width = Math.max(1, Math.floor(w * dpr));
+      bgCanvas.height = Math.max(1, Math.floor(h * dpr));
+      bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const base = bgCtx.createLinearGradient(0, 0, w, h);
+      base.addColorStop(0, "#edf1f9");
+      base.addColorStop(0.5, "#f8f9fd");
+      base.addColorStop(1, "#e5ebf5");
+      bgCtx.fillStyle = base;
+      bgCtx.fillRect(0, 0, w, h);
+
+      const blobs = [
+        [w * 0.24, h * 0.36, Math.min(w, h) * 0.34, "rgba(255, 92, 54, 0.88)"],
+        [w * 0.76, h * 0.58, Math.min(w, h) * 0.36, "rgba(0, 122, 255, 0.88)"],
+        [w * 0.52, h * 0.20, Math.min(w, h) * 0.28, "rgba(48, 209, 88, 0.78)"],
+        [w * 0.44, h * 0.78, Math.min(w, h) * 0.32, "rgba(175, 82, 222, 0.82)"]
+      ];
+      for (const [bx, by, br, color] of blobs) {
+        const g = bgCtx.createRadialGradient(bx, by, 0, bx, by, br);
+        g.addColorStop(0, color);
+        g.addColorStop(1, "rgba(255,255,255,0)");
+        bgCtx.fillStyle = g;
+        bgCtx.beginPath();
+        bgCtx.arc(bx, by, br, 0, Math.PI * 2);
+        bgCtx.fill();
+      }
+
+      bgCtx.strokeStyle = "rgba(16, 20, 32, 0.22)";
+      bgCtx.lineWidth = 1.75;
+      const step = 28;
+      for (let x = 0; x <= w; x += step) {
+        bgCtx.beginPath();
+        bgCtx.moveTo(x, 0);
+        bgCtx.lineTo(x, h);
+        bgCtx.stroke();
+      }
+      for (let y = 0; y <= h; y += step) {
+        bgCtx.beginPath();
+        bgCtx.moveTo(0, y);
+        bgCtx.lineTo(w, y);
+        bgCtx.stroke();
+      }
+    }
+
+    const vertSrc = `
+      attribute vec2 aPos;
+      varying vec2 vUv;
+      void main() {
+        vUv = aPos * 0.5 + 0.5;
+        gl_Position = vec4(aPos, 0.0, 1.0);
+      }
+    `;
+
+    const fragSrc = `
+      precision highp float;
+      varying vec2 vUv;
+      uniform sampler2D uBg;
+      uniform sampler2D uLabel;
+      uniform vec2 uRes;
+      uniform vec2 uHalfSize;
+      uniform float uPress;
+
+      // Непрерывная капсула Apple (continuous corner curvature)
+      float sdCapsule(vec2 p, vec2 b, float r) {
+        vec2 inner = max(b - vec2(r), vec2(0.0));
+        vec2 q = abs(p) - inner;
+        vec2 qp = max(q, vec2(0.0));
+        float n = 2.6;
+        return pow(pow(qp.x, n) + pow(qp.y, n), 1.0 / n) + min(max(q.x, q.y), 0.0) - r;
+      }
+
+      vec3 sampleOptic(vec2 uv, vec2 texel, float radius) {
+        vec3 c = texture2D(uBg, clamp(uv, 0.001, 0.999)).rgb * 0.40;
+        c += texture2D(uBg, clamp(uv + vec2( radius, 0.0) * texel, 0.001, 0.999)).rgb * 0.15;
+        c += texture2D(uBg, clamp(uv + vec2(-radius, 0.0) * texel, 0.001, 0.999)).rgb * 0.15;
+        c += texture2D(uBg, clamp(uv + vec2(0.0,  radius) * texel, 0.001, 0.999)).rgb * 0.15;
+        c += texture2D(uBg, clamp(uv + vec2(0.0, -radius) * texel, 0.001, 0.999)).rgb * 0.15;
+        return c;
+      }
+
+      void main() {
+        vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
+        vec2 px = uv * uRes;
+        vec2 p = px - uRes * 0.5;
+        vec2 texel = 1.0 / uRes;
+
+        // Фиксированный размер без растягивания; при нажатии — лишь лёгкая оптическая вспышка
+        float r = uHalfSize.y;
+        float d = sdCapsule(p, uHalfSize, r);
+        vec3 bg = texture2D(uBg, uv).rgb;
+
+        // Мягкая двухслойная тень, как в iOS 26 / macOS Tahoe
+        float dAmbient = sdCapsule(p - vec2(0.0, 14.0), uHalfSize, r);
+        float dContact = sdCapsule(p - vec2(0.0, 3.0), uHalfSize, r);
+        float shadow = smoothstep(34.0, -6.0, dAmbient) * 0.13 + smoothstep(9.0, -1.0, dContact) * 0.09;
+        vec3 col = bg * (1.0 - shadow);
+
+        if (d < 1.25) {
+          float eps = 1.0;
+          float dx = sdCapsule(p + vec2(eps, 0.0), uHalfSize, r) - sdCapsule(p - vec2(eps, 0.0), uHalfSize, r);
+          float dy = sdCapsule(p + vec2(0.0, eps), uHalfSize, r) - sdCapsule(p - vec2(0.0, eps), uHalfSize, r);
+          vec2 n2 = normalize(vec2(dx, dy) + 1e-5);
+
+          // Профиль выпуклой линзы Apple: почти плоский кристальный центр и сильный загиб у фаски
+          float edgeBand = uHalfSize.y * 0.62;
+          float t = clamp(1.0 + d / edgeBand, 0.0, 1.0);
+          float dome = sqrt(max(0.0, 1.0 - (1.0 - t) * (1.0 - t)));
+          float rimBend = pow(t, 2.5);
+
+          // Лёгкое увеличение в центре (эффект толстой стеклянной капли) + загиб линий по периметру
+          vec2 centerMag = -p * 0.032 * (1.0 - t) * texel;
+          vec2 edgeRefract = -n2 * rimBend * 36.0 * texel;
+          vec2 refractUv = uv + centerMag + edgeRefract;
+
+          // Тонкая хроматическая дисперсия строго на закруглениях кромки
+          float curveMask = pow(abs(n2.x * n2.y) * 2.0, 1.6) * pow(t, 3.0);
+          vec2 ca = n2 * curveMask * 6.5 * texel;
+
+          float blurR = mix(0.35, 1.15, rimBend);
+          float cr = sampleOptic(refractUv - ca, texel, blurR).r;
+          float cg = sampleOptic(refractUv, texel, blurR).g;
+          float cb = sampleOptic(refractUv + ca, texel, blurR).b;
+          vec3 refr = vec3(cr, cg, cb);
+
+          // Адаптивный стеклянный тинт Apple: чистый, сочный, с мягкой подсветкой при тапе
+          float luma = dot(refr, vec3(0.299, 0.587, 0.114));
+          refr = mix(vec3(luma), refr, 1.24);
+          refr = mix(refr, vec3(1.0), 0.12 + 0.12 * uPress);
+
+          // Внутренний каустический отблеск от преломлённого света на противоположной стороне фаски
+          float bottomCaustic = smoothstep(-0.1, 1.0, n2.y) * pow(t, 3.2) * 0.24;
+
+          // Бритвенно-тонкий двойной спекулярный ободок (верх-лево и низ-право)
+          float outerBevel = smoothstep(-2.0, -0.35, d) * smoothstep(0.85, -0.15, d);
+          float innerBevel = smoothstep(-4.8, -2.2, d) * smoothstep(-1.1, -2.2, d);
+          float keyLight = pow(max(dot(n2, normalize(vec2(-0.62, -0.78))), 0.0), 2.1);
+          float bounceLight = pow(max(dot(n2, normalize(vec2(0.62, 0.78))), 0.0), 2.6);
+          float rim = outerBevel * (0.18 + keyLight * 0.88 + bounceLight * 0.62) + innerBevel * keyLight * 0.22;
+
+          vec3 glass = refr + vec3(1.0) * (rim + bottomCaustic + (1.0 - dome) * 0.03);
+
+          // Подложка читаемости под иконкой и подписью Download
+          vec2 luv = (p / (uHalfSize * 2.0)) + 0.5;
+          if (luv.x > 0.0 && luv.x < 1.0 && luv.y > 0.0 && luv.y < 1.0) {
+            vec4 lbl = texture2D(uLabel, luv);
+            glass = mix(glass, lbl.rgb, lbl.a);
+          }
+
+          float mask = smoothstep(0.85, -0.85, d);
+          col = mix(col, glass, mask);
+        }
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `;
+
+    function compile(type, src) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      return s;
+    }
+
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vertSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fragSrc));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+    const aPos = gl.getAttribLocation(prog, "aPos");
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    function makeTex(unit) {
+      const t = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      return t;
+    }
+
+    const bgTex = makeTex(0);
+    const lblTex = makeTex(1);
+
+    const lblCanvas = document.createElement("canvas");
+    const lblCtx = lblCanvas.getContext("2d");
+
+    function buildLabel(btnW, btnH, dpr) {
+      lblCanvas.width = Math.round(btnW * dpr);
+      lblCanvas.height = Math.round(btnH * dpr);
+      lblCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lblCtx.clearRect(0, 0, btnW, btnH);
+
+      const cx = btnW * 0.5;
+      const cy = btnH * 0.5;
+
+      lblCtx.save();
+      lblCtx.shadowColor = "rgba(255, 255, 255, 0.55)";
+      lblCtx.shadowBlur = 4;
+      lblCtx.shadowOffsetY = 0.5;
+
+      lblCtx.strokeStyle = "rgba(12, 15, 22, 0.92)";
+      lblCtx.lineWidth = 2.3;
+      lblCtx.lineCap = "round";
+      lblCtx.lineJoin = "round";
+      const ix = cx - 49;
+      lblCtx.beginPath();
+      lblCtx.moveTo(ix, cy - 8);
+      lblCtx.lineTo(ix, cy + 3.5);
+      lblCtx.moveTo(ix - 5, cy - 1.5);
+      lblCtx.lineTo(ix, cy + 3.5);
+      lblCtx.lineTo(ix + 5, cy - 1.5);
+      lblCtx.moveTo(ix - 7.5, cy + 8.5);
+      lblCtx.lineTo(ix + 7.5, cy + 8.5);
+      lblCtx.stroke();
+
+      lblCtx.fillStyle = "rgba(12, 15, 22, 0.92)";
+      lblCtx.font = "600 18px -apple-system, BlinkMacSystemFont, SF Pro Display, Segoe UI, sans-serif";
+      lblCtx.textAlign = "center";
+      lblCtx.textBaseline = "middle";
+      lblCtx.fillText("Download", cx + 13, cy + 0.5);
+      lblCtx.restore();
+
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, lblTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, lblCanvas);
+    }
+
+    gl.uniform1i(gl.getUniformLocation(prog, "uBg"), 0);
+    gl.uniform1i(gl.getUniformLocation(prog, "uLabel"), 1);
+
+    const uRes = gl.getUniformLocation(prog, "uRes");
+    const uHalfSize = gl.getUniformLocation(prog, "uHalfSize");
+    const uPress = gl.getUniformLocation(prog, "uPress");
+
+    let w = 0, h = 0, dpr = 1, btnW = 224, btnH = 62;
+    let press = 0, targetPress = 0;
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      w = window.innerWidth;
+      h = window.innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+
+      btnW = Math.min(234, Math.max(204, w * 0.54));
+      btnH = 62;
+      btn.style.width = btnW + "px";
+      btn.style.height = btnH + "px";
+
+      buildBackground(w, h, dpr);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, bgTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bgCanvas);
+
+      buildLabel(btnW, btnH, dpr);
+    }
+
+    btn.addEventListener("pointerdown", () => { targetPress = 1; });
+    window.addEventListener("pointerup", () => { targetPress = 0; });
+    window.addEventListener("pointercancel", () => { targetPress = 0; });
+    window.addEventListener("resize", resize);
+    resize();
+
+    function render() {
+      press += (targetPress - press) * 0.22;
+      gl.uniform2f(uRes, w * dpr, h * dpr);
+      gl.uniform2f(uHalfSize, btnW * 0.5 * dpr, btnH * 0.5 * dpr);
+      gl.uniform1f(uPress, press);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      requestAnimationFrame(render);
+    }
+
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
